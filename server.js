@@ -6,7 +6,7 @@ app.use(express.json());
 const PORT = 3000;
 const DEFAULT_ORIGIN = 'Kovan MRT Station, Singapore';
 
-// 这里填入你自己的 Google Maps API KEY
+// 这里填入你自己的 Google Maps API KEY，部署时请用环境变量设置
 const API_KEY = process.env.GOOGLE_MAPS_API_KEY;
 if (!API_KEY) {
   console.error('请先设置 GOOGLE_MAPS_API_KEY');
@@ -116,18 +116,6 @@ function translateTransitText(text) {
   return text;
 }
 
-function translateStationName(name) {
-  return transitNameDict[name] || name;
-}
-
-function translateLineName(name) {
-  return transitNameDict[name] || name;
-}
-
-function translateVehicleName(name) {
-  return transitNameDict[name] || name;
-}
-
 // 简单示例地址重组函数
 function reformatAddress(address) {
   const regex = /^(\d+)\s+Choa Chu Kang North (\d+)\s+(.*)#?(\S*)/i;
@@ -164,31 +152,19 @@ function parseDirectionsToChinese(directionsJson) {
 
   steps.forEach(step => {
     if (step.travel_mode === 'WALKING') {
-      let walkInstr = step.html_instructions.replace(/<[^>]+>/g, '');
-      // 单独替换 Walk to
-      walkInstr = walkInstr.replace(/Walk to/gi, '步行至');
+      const walkInstr = step.html_instructions.replace(/<[^>]+>/g, '');
       result.push(`步行约${step.distance.text}，${walkInstr}`);
     } else if (step.travel_mode === 'TRANSIT') {
       const line = step.transit_details.line;
-      const vehicleNameRaw = line.vehicle.name || '交通工具';
-      const lineNameRaw = line.name || line.short_name || '';
-      const depStopRaw = step.transit_details.departure_stop.name;
-      const arrStopRaw = step.transit_details.arrival_stop.name;
+      const vehicleName = line.vehicle.name || '交通工具';
+      const lineName = line.name || line.short_name || '';
+      const depStop = step.transit_details.departure_stop.name;
+      const arrStop = step.transit_details.arrival_stop.name;
       const numStops = step.transit_details.num_stops;
       const depTime = step.transit_details.departure_time ? step.transit_details.departure_time.text : '';
       const arrTime = step.transit_details.arrival_time ? step.transit_details.arrival_time.text : '';
 
-      const vehicleName = translateVehicleName(vehicleNameRaw);
-      const lineName = translateLineName(lineNameRaw);
-      const depStop = translateStationName(depStopRaw);
-      const arrStop = translateStationName(arrStopRaw);
-
-      // 车辆类型前缀简化判断
-      let vehiclePrefix = '';
-      if (/subway/i.test(vehicleNameRaw)) vehiclePrefix = '地铁';
-      else if (/bus/i.test(vehicleNameRaw)) vehiclePrefix = '公交';
-
-      let segment = `乘坐${vehiclePrefix}${lineName}【${lineName}】，从【${depStop}】到【${arrStop}】，共${numStops}站`;
+      let segment = `乘坐${vehicleName}【${lineName}】，从【${depStop}】到【${arrStop}】，共${numStops}站`;
       if (depTime && arrTime) {
         segment += `（发车 ${depTime}）（到达 ${arrTime}）`;
       }
@@ -248,6 +224,12 @@ app.post('/process_text', async (req, res) => {
 
     let transit_directions_chinese = parseDirectionsToChinese(directionsJson);
     transit_directions_chinese = translateTransitText(transit_directions_chinese);
+
+    // 下面是你需要的：替换 Exit 为 出口，分步编号并换行
+    transit_directions_chinese = transit_directions_chinese.replace(/Exit/gi, '出口');
+    let parts = transit_directions_chinese.split(/，(?=乘坐|步行)/);
+    const numberedSteps = parts.map((step, idx) => `${idx + 1}. ${step.trim()}`);
+    transit_directions_chinese = numberedSteps.join('\n\n');
 
     return res.json({
       address_chinese: `【中文地址】${destAddress}`,
