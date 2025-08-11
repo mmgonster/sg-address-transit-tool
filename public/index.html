@@ -3,15 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>地址与路线查询</title>
+  <title>地址与路线查询工具</title>
   <style>
     body { font-family: Arial, sans-serif; padding: 20px; background: #fafafa; }
+    #timestamp { margin-bottom: 10px; font-size: 14px; color: #666; }
     textarea { width: 100%; height: 120px; font-size: 18px; padding: 10px; }
     button { font-size: 20px; padding: 10px 20px; margin-top: 10px; cursor: pointer; }
     pre { background: #f4f4f4; padding: 15px; white-space: pre-wrap; word-wrap: break-word; font-size: 18px; line-height: 1.5; }
   </style>
 </head>
 <body>
+  <div id="timestamp"></div>
+
   <h1>地址与路线查询工具</h1>
   <textarea id="inputText" placeholder="请粘贴地址和说明文本..."></textarea>
   <br />
@@ -20,6 +23,9 @@
   <pre id="result"></pre>
 
   <script>
+    // 显示当前页面加载时间
+    document.getElementById('timestamp').textContent = '页面更新时间：' + new Date().toLocaleString();
+
     const btn = document.getElementById('submitBtn');
     const result = document.getElementById('result');
 
