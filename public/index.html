@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>地址与路线查询</title>
+  <style>
+    body { font-family: Arial, sans-serif; padding: 20px; }
+    textarea { width: 100%; height: 120px; font-size: 18px; }
+    button { font-size: 20px; padding: 10px 20px; margin-top: 10px; }
+    pre { background: #f4f4f4; padding: 15px; white-space: pre-wrap; word-wrap: break-word; }
+  </style>
+</head>
+<body>
+  <h1>地址与路线查询工具</h1>
+  <textarea id="inputText" placeholder="请粘贴地址和说明文本..."></textarea>
+  <br />
+  <button id="submitBtn">查询</button>
+  <h2>结果：</h2>
+  <pre id="result"></pre>
+
+  <script>
+    const btn = document.getElementById('submitBtn');
+    const result = document.getElementById('result');
+
+    btn.addEventListener('click', async () => {
+      const text = document.getElementById('inputText').value.trim();
+      if (!text) {
+        alert('请输入文本');
+        return;
+      }
+      result.textContent = '查询中，请稍候...';
+      try {
+        const response = await fetch('/process_text', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ input_text: text }),
+        });
+        if (!response.ok) {
+          throw new Error(`服务器返回状态 ${response.status}`);
+        }
+        const data = await response.json();
+
+        // 把返回的JSON字段转换成更易读的中文格式
+        let output = '';
+        output += `中文地址：\n${data.address_chinese}\n\n`;
+        output += `中文说明：\n${data.instructions_chinese}\n\n`;
+        output += `公共交通路线：\n${data.transit_directions_chinese}\n\n`;
+
+        result.textContent = output;
+
+      } catch (e) {
+        result.textContent = '发生错误: ' + e.message;
+      }
+    });
+  </script>
+</body>
+</html>
