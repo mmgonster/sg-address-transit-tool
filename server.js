@@ -1,419 +1,266 @@
-// server.js — 完整可替换文件
 const express = require('express');
 const fetch = require('node-fetch');
 const app = express();
 app.use(express.json());
-app.use(express.static('public'));
 
 const PORT = 3000;
 const DEFAULT_ORIGIN = 'Kovan MRT Station, Singapore';
 
-// 快速测试时可直接写死 key（如果你更愿意用环境变量，可改为 process.env.GOOGLE_MAPS_API_KEY）
-const API_KEY = process.env.GOOGLE_MAPS_API_KEY || 'AIzaSyBuyiz3EiZmiTpXzuFJwW2Y52R7t2Yoq3o';
-
-/* ---------------------------
-   词典与工具函数（可逐步扩充）
-   --------------------------- */
-
-// 地名/街道映射（小写键）
-const placeMap = {
-  'choa chu kang': '蔡厝港',
-  'yew mei green': '怡美格林',
-  // 若需更多地址名，按格式添加
-};
-
-// 站名与线路映射（保留英文原名作括注）
-const stationMap = {
-  'Kovan': '高文',
-  'Serangoon': '实龙岗',
-  'Bishan': '碧山',
-  'Yew Tee': '裕智', // 若你偏好其它翻译可改
-};
-const lineMap = {
-  'North East Line': '东北线',
-  'Circle Line': '环线',
-  'North South Line': '南北线',
-  // 更多线路映射可以继续加
-};
-
-// 月份与星期映射
-const monthMap = {
-  jan: '1月', feb: '2月', mar: '3月', apr: '4月', may: '5月', jun: '6月',
-  jul: '7月', aug: '8月', sep: '9月', oct: '10月', nov: '11月', dec: '12月'
-};
-const weekdayMap = {
-  mon: '周一', tue: '周二', wed: '周三', thu: '周四', fri: '周五', sat: '周六', sun: '周日'
-};
-
-// 英文常用短语替换（说明/指示）
-function simpleWordTranslate(text) {
-  if (!text) return '';
-  return text
-    .replace(/\bwash\b/gi, '清洗')
-    .replace(/\bkitchen\b/gi, '厨房')
-    .replace(/\btoilet(s)?\b/gi, '卫生间')
-    .replace(/\bbedrooms?\b/gi, '卧室')
-    .replace(/\band\b/gi, '和')
-    .replace(/-/g, '')
-    .replace(/\bflat\b/gi, '单元')
-    .trim();
+// 这里填入你自己的 Google Maps API KEY
+const API_KEY = process.env.GOOGLE_MAPS_API_KEY;
+if (!API_KEY) {
+  console.error('请先设置 GOOGLE_MAPS_API_KEY');
+  process.exit(1);
 }
 
-// 把像 "2b2b"、"2b1b" 这种房源写法转换为中文 "2室2卫"
-function expandListingShortcuts(text) {
-  if (!text) return text;
-  // 处理例如 "2b2b" / "3b2b" / "2bd/2ba" / "2BR 2BA"
-  let s = text;
-  s = s.replace(/(\d+)\s*b\s*(\d+)\s*b/ig, (m, p1, p2) => `${p1}室${p2}卫`);
-  s = s.replace(/(\d+)\s*br\s*(\d+)\s*ba/ig, (m, p1, p2) => `${p1}室${p2}卫`);
-  s = s.replace(/(\d+)b\/(\d+)b/ig, (m, p1, p2) => `${p1}室${p2}卫`);
-  // 单独 "2b" 当作2房
-  s = s.replace(/(\d+)\s*b\b/ig, (m, p1) => `${p1}室`);
-  return s;
-}
+// 日期、月份、星期中文替换字典
+const dateDict = {
+  "Jan": "1月", "Feb": "2月", "Mar": "3月", "Apr": "4月",
+  "May": "5月", "Jun": "6月", "Jul": "7月", "Aug": "8月",
+  "Sep": "9月", "Oct": "10月", "Nov": "11月", "Dec": "12月",
 
-// 把距离单位英文 -> 中文（保留数值）
-function localizeDistance(text) {
-  if (!text) return text;
-  return text.replace(/\bkm\b/gi, '公里').replace(/\bm\b/gi, '米');
-}
+  "Mon": "周一", "Tue": "周二", "Wed": "周三", "Thu": "周四",
+  "Fri": "周五", "Sat": "周六", "Sun": "周日",
+};
 
-// 把 HTML 指令清理并替换关键词
-function cleanInstruction(text) {
-  if (!text) return text;
-  let s = text.replace(/<[^>]+>/g, ''); // 去掉 HTML
-  s = s.replace(/\bWalk to\b/gi, '步行至');
-  s = s.replace(/\bTake\b/gi, '乘坐');
-  s = s.replace(/\bSubway\b/gi, '地铁');
-  s = s.replace(/\bbus\b/gi, '公交');
-  s = s.replace(/\bstation\b/gi, '站');
-  s = s.replace(/\bvia\b/gi, '途径');
-  return s;
-}
+// 路线和地址翻译字典（含更多地铁线路和站点）
+const transitNameDict = {
+  // 基础交通工具
+  "Walk to": "步行至",
+  "walk to": "步行至",
+  "Subway": "地铁",
+  "subway": "地铁",
+  "Bus": "公交",
+  "bus": "公交",
 
-// 把英文的站名和线路名替换为中文并保留原文（如果有映射）
-function translateNames(text) {
-  if (!text) return text;
-  // 先替换线路（避免把线名当站名替换）
-  for (const [en, zh] of Object.entries(lineMap)) {
-    const re = new RegExp(en, 'gi');
-    text = text.replace(re, `${zh}（${en}）`);
-  }
-  // 再替换站名
-  for (const [en, zh] of Object.entries(stationMap)) {
-    const re = new RegExp(`\\b${en}\\b`, 'g');
-    text = text.replace(re, `${zh}（${en}）`);
-  }
-  // 城镇 / 街道映射（小写匹配）
-  for (const [en, zh] of Object.entries(placeMap)) {
-    const re = new RegExp(en, 'gi');
-    text = text.replace(re, `${zh}（${capitalizeWords(en)}）`);
+  // 地铁线路（主要线路）
+  "North East Line": "东北线",
+  "Circle Line": "环线",
+  "North South Line": "南北线",
+  "Downtown Line": "市区线",
+  "East West Line": "东西线",
+  "Thomson-East Coast Line": "汤申-东海岸线",
+  "Bukit Panjang LRT": "武吉班让轻轨",
+  "Sengkang LRT": "盛港轻轨",
+  "Punggol LRT": "榜鹅轻轨",
+
+  // 主要地铁站（含更多）
+  "Kovan": "高文",
+  "Little India": "小印度",
+  "Serangoon": "实龙岗",
+  "Bishan": "碧山",
+  "Yew Tee": "裕智",
+  "Hume": "休姆",
+  "Buona Vista": "好视城",
+  "Paya Lebar": "巴耶利峇",
+  "Tampines": "淡滨尼",
+  "Changi Airport": "樟宜机场",
+  "HarbourFront": "港湾",
+  "Marina Bay": "滨海湾",
+  "Outram Park": "欧南园",
+  "Raffles Place": "莱佛士坊",
+  "Dhoby Ghaut": "多美歌",
+  "Orchard": "乌节",
+  "Ang Mo Kio": "宏茂桥",
+  "Jurong East": "裕廊东",
+  "Pasir Ris": "巴西立",
+  "Tiong Bahru": "中峇鲁",
+  "Queenstown": "女皇镇",
+  "Bedok": "勿洛",
+  "Clementi": "金文泰",
+  "Novena": "诺维娜",
+  "Newton": "纽顿",
+  "Buangkok": "邦谷",
+  "Farrer Park": "法拉公园",
+  "Kallang": "加冷",
+  "Yishun": "义顺",
+  "Sengkang": "盛港",
+  "Punggol": "榜鹅",
+  "Choa Chu Kang": "蔡厝港",
+  "Bukit Batok": "武吉巴督",
+  "Bukit Timah": "武吉知马",
+  "Boon Lay": "文礼",
+  "Lentor": "伦多",
+  "Mayflower": "五月花",
+  "Sungei Kadut": "双溪加督",
+  "Gul Circle": "加冷环线",
+  "Marina South Pier": "滨海南码头",
+  "Downtown": "市中心",
+
+  // 公交站（示例）
+  "Heavy Veh Pk": "重型车辆停放区",
+  "Hume Stn Exit 1": "休姆地铁站出口1",
+
+  // 时间相关
+  "AM": "上午",
+  "PM": "下午",
+  "depart": "发车",
+  "arrive": "到达",
+};
+
+// 纯文本中日期、月份、星期替换
+function translateDates(text) {
+  for (const [eng, chi] of Object.entries(dateDict)) {
+    const re = new RegExp('\\b' + eng + '\\b', 'gi');
+    text = text.replace(re, chi);
   }
   return text;
 }
 
-function capitalizeWords(s){
-  return s.split(' ').map(w => w.charAt(0).toUpperCase()+w.slice(1)).join(' ');
+// 批量替换路线中的英文关键词为中文
+function translateTransitText(text) {
+  for (const [eng, chi] of Object.entries(transitNameDict)) {
+    const re = new RegExp(eng.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&'), 'gi');
+    text = text.replace(re, chi);
+  }
+  return text;
 }
 
-/* ---------------------------
-   地址解析与格式化
-   --------------------------- */
-
-function extractAddressAndInstructions(text) {
-  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0);
-  const postalRegex = /S?\d{6}/i;
-  const blkRegex = /blk\s*\d+|block\s*\d+/i;
-  // address likely in line that contains street-like pattern or postal
-  const addressLineIndex = lines.findIndex(l =>
-    postalRegex.test(l) || blkRegex.test(l) ||
-    /\d+\s+[A-Za-z ]+(Street|St|Road|Rd|Avenue|Ave|Walk|Drive|Dr|Lane|Ln|Green|Place|Close|Terrace|Crescent)/i
-  );
-
-  let address = '';
-  let instructions = '';
-  if (addressLineIndex !== -1) {
-    address = lines[addressLineIndex];
-    if (addressLineIndex + 1 < lines.length && /#\d{2}-\d{2}|#\d+/.test(lines[addressLineIndex + 1])) {
-      address += ' ' + lines[addressLineIndex + 1];
-    }
-    instructions = lines.filter((_, idx) => idx !== addressLineIndex && idx !== addressLineIndex + 1).join(' ');
-  } else {
-    address = lines[0] || '';
-    instructions = lines.slice(1).join(' ');
-  }
-  return { address, instructions };
+function translateStationName(name) {
+  return transitNameDict[name] || name;
 }
 
-// 改写地址顺序，提升 Google 识别率
-function reformatAddressForGoogle(address) {
-  if (!address) return '';
-
-  // 抽取 unit #xx-xx
-  let unitMatch = address.match(/(#\d{2}-\d{2}|#\d+)/);
-  let unit = unitMatch ? unitMatch[0] : '';
-
-  let addrNoUnit = unit ? address.replace(unit, '').trim() : address;
-  const parts = addrNoUnit.split(/\s+/);
-
-  const choaIdx = parts.findIndex(p => /choa/i.test(p));
-  const northIdx = parts.findIndex(p => /^north$/i.test(p));
-  let northNumber = '';
-  if (northIdx !== -1 && parts.length > northIdx + 1) {
-    const possibleNumber = parts[northIdx + 1];
-    if (/^\d+$/.test(possibleNumber)) northNumber = possibleNumber;
-  }
-
-  const houseNum = parts[0].match(/\d+/) ? parts[0] : '';
-  let streetNameParts = [];
-  if (northIdx > -1 && choaIdx > -1) {
-    let start = 1;
-    let end = Math.min(northIdx, choaIdx);
-    streetNameParts = parts.slice(start, end);
-  } else if (northIdx > -1) {
-    streetNameParts = parts.slice(1, northIdx);
-  } else if (choaIdx > -1) {
-    streetNameParts = parts.slice(1, choaIdx);
-  } else {
-    streetNameParts = parts.slice(1);
-  }
-  const streetName = streetNameParts.join(' ');
-
-  let newAddress = '';
-  if (houseNum) newAddress += houseNum + ' ';
-  if (streetName) newAddress += streetName + ', ';
-  if (northNumber) newAddress += `North ${northNumber}, `;
-  else if (northIdx > -1) newAddress += 'North, ';
-  if (choaIdx > -1) newAddress += 'Choa Chu Kang, ';
-  newAddress += 'Singapore';
-  if (unit) newAddress += ' ' + unit;
-
-  return newAddress.trim();
+function translateLineName(name) {
+  return transitNameDict[name] || name;
 }
 
-/* ---------------------------
-   翻译：地址 & 说明（日期、缩写、房源缩写等）
-   --------------------------- */
-
-function translateAddressToChinese(address) {
-  if (!address) return '';
-  // 尝试分解
-  // 例: "56 Choa Chu Kang North 6 Yew Mei Green #04-28"
-  // 目标: "56 蔡厝港 北6 区 怡美格林 #04-28"（并保留英文）
-  const unitMatch = address.match(/(#\d{2}-\d{2}|#\d+)/);
-  const unit = unitMatch ? unitMatch[0] : '';
-
-  // 删除unit后以空格分割
-  const addrNoUnit = unit ? address.replace(unit, '').trim() : address;
-  const parts = addrNoUnit.split(/\s+/);
-
-  // 找 house number
-  const house = parts[0].match(/^\d+/) ? parts[0] : '';
-  // 查找 "Choa" 关键词位置
-  const choaIdx = parts.findIndex(p => /choa/i.test(p));
-  const northIdx = parts.findIndex(p => /^north$/i.test(p));
-  let northNumber = '';
-  if (northIdx !== -1 && parts.length > northIdx + 1) {
-    const pn = parts[northIdx + 1];
-    if (/^\d+$/.test(pn)) northNumber = pn;
-  }
-
-  // 尝试提取街道（在 house 后到 north 或 choa 之前）
-  let streetParts = [];
-  if (choaIdx > -1) {
-    streetParts = parts.slice(choaIdx + (northIdx > -1 && choaIdx < northIdx ? 0 : 0)); // fallback
-  }
-  // 更简单：把最后出现的几个单词当做street candidate
-  streetParts = parts.slice(1).filter((_, idx) => {
-    // 排除 "North" 和数字
-    const i = idx + 1;
-    if (/^north$/i.test(parts[i])) return false;
-    if (/^\d+$/.test(parts[i])) return false;
-    if (/choa/i.test(parts[i])) return false;
-    return true;
-  });
-
-  const streetName = streetParts.join(' ').trim();
-
-  // map 映射
-  let neighborhoodChinese = '';
-  if (choaIdx > -1) neighborhoodChinese = placeMap['choa chu kang']; // 蔡厝港
-  let streetChinese = '';
-  if (streetName) {
-    const key = streetName.toLowerCase();
-    if (placeMap[key]) streetChinese = placeMap[key];
-    else streetChinese = streetName; // fallback: 保留原文
-  }
-
-  // 组合中文地址（尽量自然）
-  let result = '';
-  if (house) result += `${house} `;
-  if (neighborhoodChinese) {
-    if (northNumber) result += `${neighborhoodChinese} 北${northNumber}区 `;
-    else result += `${neighborhoodChinese} `;
-  } else if (northNumber) {
-    result += `北${northNumber}区 `;
-  }
-  if (streetChinese) result += `${streetChinese} `;
-  if (unit) result += `${unit}`;
-  // 如果没有可读中文成分，就返回原文并附注"Singapore"
-  if (!result.trim()) return address + (address.toLowerCase().includes('singapore') ? '' : ', Singapore');
-  return result.trim();
+function translateVehicleName(name) {
+  return transitNameDict[name] || name;
 }
 
-function translateInstructionsToChinese(text) {
-  if (!text) return '';
-
-  // 先处理房源缩写、单词替换
-  let s = expandListingShortcuts(text);
-  s = simpleWordTranslate(s);
-
-  // 把日期格式例如 "13 Aug Wed" -> "8月13日（周三）"
-  // 支持：d MMM (Weekday) 或 d MMM 或 MMM d
-  s = s.replace(/(\b\d{1,2})\s*(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b\s*(Mon|Tue|Wed|Thu|Fri|Sat|Sun)?/ig,
-    (m, d, mon, wd) => {
-      const monKey = mon.toLowerCase().slice(0,3);
-      const day = parseInt(d, 10);
-      const monZh = monthMap[monKey] || mon;
-      const weekdayShort = wd ? weekdayMap[wd.toLowerCase().slice(0,3)] : '';
-      return weekdayShort ? `${monZh}${day}日（${weekdayShort}）` : `${monZh}${day}日`;
-    });
-
-  // 也处理形如 "Aug 13 Wed"
-  s = s.replace(/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s*(\d{1,2})\s*(Mon|Tue|Wed|Thu|Fri|Sat|Sun)?/ig,
-    (m, mon, d, wd) => {
-      const monKey = mon.toLowerCase().slice(0,3);
-      const monZh = monthMap[monKey] || mon;
-      const day = parseInt(d,10);
-      const weekdayShort = wd ? weekdayMap[wd.toLowerCase().slice(0,3)] : '';
-      return weekdayShort ? `${monZh}${day}日（${weekdayShort}）` : `${monZh}${day}日`;
-    });
-
-  // 小范围清理：多余空格、逗号风格
-  s = s.replace(/\s+,/g, ',').replace(/\s{2,}/g,' ').trim();
-
-  return s;
+// 简单示例地址重组函数
+function reformatAddress(address) {
+  const regex = /^(\d+)\s+Choa Chu Kang North (\d+)\s+(.*)#?(\S*)/i;
+  const m = address.match(regex);
+  if (m) {
+    const unit = m[4] ? `#${m[4]}` : '';
+    return `${m[1]} North ${m[2]}, Choa Chu Kang, Singapore ${unit}`.trim();
+  }
+  return address + ', Singapore';
 }
 
-/* ---------------------------
-   Directions -> 中文化处理
-   --------------------------- */
+// 简单翻译说明文本
+function translateToChinese(text) {
+  let result = text
+    .replace(/wash/gi, '清洗')
+    .replace(/kitchen/gi, '厨房')
+    .replace(/bedrooms?/gi, '卧室')
+    .replace(/toilets?/gi, '卫生间')
+    .replace(/and/gi, '和')
+    .replace(/-/g, '')
+    .trim();
+  result = translateDates(result);
+  return result;
+}
 
+// 解析Google Directions的结果，生成中文路线说明
 function parseDirectionsToChinese(directionsJson) {
   if (!directionsJson.routes || directionsJson.routes.length === 0) {
     return '未找到可用的路线信息。';
   }
 
-  const legs = directionsJson.routes[0].legs;
-  const leg = legs[0];
-  const steps = leg.steps;
-  let parts = [];
+  const steps = directionsJson.routes[0].legs[0].steps;
+  let result = [];
 
-  for (const step of steps) {
+  steps.forEach(step => {
     if (step.travel_mode === 'WALKING') {
-      let instr = step.html_instructions ? step.html_instructions.replace(/<[^>]+>/g,'') : '';
-      instr = cleanInstruction(instr);
-      const dist = localizeDistance(step.distance && step.distance.text ? step.distance.text : '');
-      parts.push(`${dist}，${instr}`.replace(/，$/,''));
+      let walkInstr = step.html_instructions.replace(/<[^>]+>/g, '');
+      // 单独替换 Walk to
+      walkInstr = walkInstr.replace(/Walk to/gi, '步行至');
+      result.push(`步行约${step.distance.text}，${walkInstr}`);
     } else if (step.travel_mode === 'TRANSIT') {
-      const details = step.transit_details || {};
-      const line = (details.line && (details.line.name || details.line.short_name)) || '';
-      const vehicle = (details.line && details.line.vehicle && details.line.vehicle.name) || '交通工具';
-      const dep = (details.departure_stop && details.departure_stop.name) || '';
-      const arr = (details.arrival_stop && details.arrival_stop.name) || '';
-      const numStops = details.num_stops != null ? details.num_stops : '';
-      const depTime = details.departure_time && details.departure_time.text ? `（发车 ${details.departure_time.text}）` : '';
-      const arrTime = details.arrival_time && details.arrival_time.text ? `（到达 ${details.arrival_time.text}）` : '';
-      let lineDisplay = line ? line : '';
-      // 翻译线路与站名
-      let combined = `乘坐${vehicle}${ lineDisplay ? `【${lineDisplay}】` : '' }，从【${dep}】到【${arr}】${numStops ? `，共${numStops}站` : ''}`;
-      if (depTime) combined += depTime;
-      if (arrTime) combined += arrTime;
-      // 清理并翻译地名/线路
-      combined = cleanInstruction(combined);
-      combined = translateNames(combined);
-      parts.push(combined);
+      const line = step.transit_details.line;
+      const vehicleNameRaw = line.vehicle.name || '交通工具';
+      const lineNameRaw = line.name || line.short_name || '';
+      const depStopRaw = step.transit_details.departure_stop.name;
+      const arrStopRaw = step.transit_details.arrival_stop.name;
+      const numStops = step.transit_details.num_stops;
+      const depTime = step.transit_details.departure_time ? step.transit_details.departure_time.text : '';
+      const arrTime = step.transit_details.arrival_time ? step.transit_details.arrival_time.text : '';
+
+      const vehicleName = translateVehicleName(vehicleNameRaw);
+      const lineName = translateLineName(lineNameRaw);
+      const depStop = translateStationName(depStopRaw);
+      const arrStop = translateStationName(arrStopRaw);
+
+      // 车辆类型前缀简化判断
+      let vehiclePrefix = '';
+      if (/subway/i.test(vehicleNameRaw)) vehiclePrefix = '地铁';
+      else if (/bus/i.test(vehicleNameRaw)) vehiclePrefix = '公交';
+
+      let segment = `乘坐${vehiclePrefix}${lineName}【${lineName}】，从【${depStop}】到【${arrStop}】，共${numStops}站`;
+      if (depTime && arrTime) {
+        segment += `（发车 ${depTime}）（到达 ${arrTime}）`;
+      }
+      result.push(segment);
     }
-  }
+  });
 
-  // 最后把所有段合并并统一翻译站名/线路中的英文
-  let full = parts.join('，然后，');
-  full = translateNames(full);
-  // 把英制距离/单位本地化
-  full = full.replace(/\bkm\b/gi, '公里').replace(/\bm\b/gi, '米');
-
-  return full;
+  return result.join('，然后，');
 }
-
-/* ---------------------------
-   主路由
-   --------------------------- */
 
 app.post('/process_text', async (req, res) => {
   try {
-    const input_text = req.body.input_text || '';
+    const { input_text } = req.body;
     console.log('收到请求，body:', req.body);
 
-    // 解析地址与说明
-    const { address, instructions } = extractAddressAndInstructions(input_text);
-    console.log('解析出的地址:', address);
-    console.log('解析出的说明:', instructions);
+    const lines = input_text.trim().split('\n').map(l => l.trim()).filter(l => l);
+    const addressRaw = lines[0] || '';
+    const instructionsRaw = lines.slice(1).join(' ') || '';
 
-    // 翻译与格式化
-    const address_chinese = translateAddressToChinese(address);
-    const instructions_chinese = translateInstructionsToChinese(instructions);
+    console.log('接收到的 input_text:', input_text);
+    console.log('解析出的地址:', addressRaw);
+    console.log('解析出的说明:', instructionsRaw);
 
-    // 用 reformatAddressForGoogle 增强 Geocode 识别率
-    const formattedAddress = reformatAddressForGoogle(address);
-    console.log('格式化传给 Google 的地址:', formattedAddress);
+    const reformattedAddress = reformatAddress(addressRaw);
+    console.log('Reformatted address:', reformattedAddress);
 
-    // 调用 Geocoding
-    const geocodeUrl = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(formattedAddress)}&region=sg&key=${API_KEY}`;
-    console.log('调用 Google Geocode API:', geocodeUrl);
-    const geoResp = await fetch(geocodeUrl);
-    const geoJson = await geoResp.json();
-    console.log('Google Geocode 返回 status:', geoJson.status);
+    const geocodeUrl = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(reformattedAddress)}&region=sg&key=${API_KEY}`;
+    console.log('调用 Google Geocode API 地址:', geocodeUrl);
+    const geocodeResp = await fetch(geocodeUrl);
+    const geocodeJson = await geocodeResp.json();
+    console.log('Google Geocode 返回:', JSON.stringify(geocodeJson, null, 2));
 
-    if (!geoJson.results || geoJson.results.length === 0 || geoJson.status !== 'OK') {
+    if (geocodeJson.status !== 'OK' || !geocodeJson.results || geocodeJson.results.length === 0) {
       return res.json({
-        address_chinese: address_chinese || `【中文地址】${address}`,
-        instructions_chinese: instructions_chinese || `【中文说明】${instructions}`,
+        address_chinese: `【中文地址】${addressRaw}`,
+        instructions_chinese: `【中文说明】${translateToChinese(instructionsRaw)}`,
         transit_directions_chinese: '无法通过 Google Geocoding 识别地址，请确认输入。'
       });
     }
 
-    const destination = geoJson.results[0].formatted_address;
-    console.log('Google 解析的目的地（formatted_address）:', destination);
+    const destAddress = geocodeJson.results[0].formatted_address;
+    console.log('Google 解析的目的地:', destAddress);
 
-    // 获取公共交通路线
-    const directionsUrl = `https://maps.googleapis.com/maps/api/directions/json?origin=${encodeURIComponent(DEFAULT_ORIGIN)}&destination=${encodeURIComponent(destination)}&mode=transit&region=sg&key=${API_KEY}`;
-    console.log('调用 Google Directions API:', directionsUrl);
-    const dirResp = await fetch(directionsUrl);
-    const dirJson = await dirResp.json();
-    console.log('Google Directions 返回 status:', dirJson.status);
+    const directionsUrl = `https://maps.googleapis.com/maps/api/directions/json?origin=${encodeURIComponent(DEFAULT_ORIGIN)}&destination=${encodeURIComponent(destAddress)}&mode=transit&region=sg&key=${API_KEY}`;
+    console.log('调用 Google Directions API 地址:', directionsUrl);
+    const directionsResp = await fetch(directionsUrl);
+    const directionsJson = await directionsResp.json();
+    console.log('Google Directions 返回:', JSON.stringify(directionsJson, null, 2));
 
-    if (!dirJson.routes || dirJson.routes.length === 0 || dirJson.status !== 'OK') {
+    if (directionsJson.status !== 'OK') {
       return res.json({
-        address_chinese: `【中文地址】${destination}`,
-        instructions_chinese,
+        address_chinese: `【中文地址】${destAddress}`,
+        instructions_chinese: `【中文说明】${translateToChinese(instructionsRaw)}`,
         transit_directions_chinese: '无法找到公共交通路线，请确认地址或稍后重试。'
       });
     }
 
-    const transit_directions_chinese = parseDirectionsToChinese(dirJson);
+    let transit_directions_chinese = parseDirectionsToChinese(directionsJson);
+    transit_directions_chinese = translateTransitText(transit_directions_chinese);
 
-    // 返回：简洁、中文优先（并带适当原文括注）
     return res.json({
-      address_chinese: address_chinese || `【中文地址】${destination}`,
-      instructions_chinese,
+      address_chinese: `【中文地址】${destAddress}`,
+      instructions_chinese: `【中文说明】${translateToChinese(instructionsRaw)}`,
       transit_directions_chinese
     });
-
   } catch (err) {
     console.error('服务器内部错误:', err);
     res.status(500).json({ error: '服务器内部错误，请稍后重试。' });
   }
 });
+
+app.use(express.static('public'));
 
 app.listen(PORT, () => {
   console.log(`Server listening on port ${PORT}`);

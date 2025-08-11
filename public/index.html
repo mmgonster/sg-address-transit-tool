@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>地址与路线查询</title>
   <style>
-    body { font-family: Arial, sans-serif; padding: 20px; }
-    textarea { width: 100%; height: 120px; font-size: 18px; }
-    button { font-size: 20px; padding: 10px 20px; margin-top: 10px; }
-    pre { background: #f4f4f4; padding: 15px; white-space: pre-wrap; word-wrap: break-word; }
+    body { font-family: Arial, sans-serif; padding: 20px; background: #fafafa; }
+    textarea { width: 100%; height: 120px; font-size: 18px; padding: 10px; }
+    button { font-size: 20px; padding: 10px 20px; margin-top: 10px; cursor: pointer; }
+    pre { background: #f4f4f4; padding: 15px; white-space: pre-wrap; word-wrap: break-word; font-size: 18px; line-height: 1.5; }
   </style>
 </head>
 <body>
@@ -41,14 +41,40 @@
         }
         const data = await response.json();
 
-        // 把返回的JSON字段转换成更易读的中文格式
-        let output = '';
-        output += `中文地址：\n${data.address_chinese}\n\n`;
-        output += `中文说明：\n${data.instructions_chinese}\n\n`;
-        output += `公共交通路线：\n${data.transit_directions_chinese}\n\n`;
+        const address = data.address_chinese;
+        const instructions = data.instructions_chinese;
+        let transit = data.transit_directions_chinese;
 
-        result.textContent = output;
+        // 按 “，然后，” 拆分成段
+        let parts = transit.split('，然后，').map(p => p.trim());
 
+        let merged = [];
+        for (let i = 0; i < parts.length; i++) {
+          if (i === 0) {
+            merged.push(parts[i]);
+          } else {
+            const prev = merged[merged.length - 1];
+            const curr = parts[i];
+
+            // 规则：如果上一段或当前段包含“步行”，或者当前段以“乘坐”开头，则合并
+            if (
+              (prev.includes('步行') && curr.includes('步行')) ||
+              (prev.includes('步行') && /^乘坐/.test(curr)) ||
+              (/^步行/.test(prev) && /^乘坐/.test(curr))
+            ) {
+              merged[merged.length - 1] = prev + ' ，' + curr;
+            } else {
+              merged.push(curr);
+            }
+          }
+        }
+
+        // 添加序号
+        const numberedSteps = merged.map((step, idx) => `${idx + 1}. ${step}`);
+
+        transit = numberedSteps.join('\n\n');
+
+        result.textContent = `中文地址：\n${address}\n\n中文说明：\n${instructions}\n\n公共交通路线：\n${transit}`;
       } catch (e) {
         result.textContent = '发生错误: ' + e.message;
       }
